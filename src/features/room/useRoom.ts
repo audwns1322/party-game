@@ -9,7 +9,7 @@ const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
 const realtime = url && key ? createPublicClient(url, key) : null;
 
-const isFatal = (error: unknown) => error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 410);
+const isFatal = (error: unknown) => error instanceof ApiError && (error.code === 'ROOM_CLOSED' || error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED');
 type GameRequest = Parameters<typeof api.game>[1];
 export function canReuseGameRequest(previous: GameRequest | null, current: Omit<GameRequest,'request_id'>): previous is GameRequest {
   return previous?.action === current.action && previous.expected_version === current.expected_version
@@ -38,12 +38,15 @@ export function useRoom(session: Session) {
   /** false after a failed heartbeat or snapshot (server unreachable); the UI shows a banner. */
   const [online, setOnline] = useState(true);
   const version = useRef(0);
+  const latestSnapshotTime=useRef(0);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.snapshot(session);
-      if (next.room.version < version.current) return;
+      const timestamp=Date.parse(next.server_now??'')||0;
+      if (next.room.version < version.current || (next.room.version===version.current && timestamp>0 && timestamp<latestSnapshotTime.current)) return;
       version.current = next.room.version;
+      latestSnapshotTime.current=Math.max(latestSnapshotTime.current,timestamp);
       setSnapshot(next);
       setOnline(true);
       return next;
@@ -55,48 +58,53 @@ export function useRoom(session: Session) {
   useEffect(() => {
     let stopped = false;
     let ticks = 0;
+    let beating = false;
+    let failed = false;
     const stop = () => { stopped = true; clearInterval(timer); };
     const beat = async () => {
-      if (stopped) return;
+      if (stopped || beating) return;
+      beating = true;
       try {
         const { version: latest } = await api.command(session, 'heartbeat');
         if (stopped) return;
         setOnline(true);
+        const recovered=failed;failed=false;
         // Presence ("접속 중/자리 비움") changes without a version bump, so re-read it every ~30s too.
         ticks += 1;
-        if (latest !== version.current || ticks % 3 === 0) await refresh();
+        if (recovered || latest !== version.current || ticks % 3 === 0) await refresh();
       } catch (error) {
         if (stopped) return;
         // Closed room / kicked / rotated: stop polling instead of retrying forever.
-        if (isFatal(error)) { stop(); setFatal(error as ApiError); } else setOnline(false);
-      }
+        if (isFatal(error)) { stop(); setFatal(error as ApiError); } else { failed=true;setOnline(false); }
+      } finally { beating=false; }
     };
     const timer = setInterval(beat, HEARTBEAT_MS);
     void refresh().then(beat);
-    const wake = () => { if (document.visibilityState === 'visible') void beat(); };
+    const wake = () => { if (document.visibilityState === 'visible') { void beat();void refresh(); } };
     const offline = () => setOnline(false);
     document.addEventListener('visibilitychange', wake);
     addEventListener('online', wake);
+    addEventListener('focus', wake);
     addEventListener('offline', offline);
     const unsubscribe = realtime ? subscribeToRoomVersion(realtime, session.room_id, () => void refresh()) : () => undefined;
     return () => {
       stop();
       document.removeEventListener('visibilitychange', wake);
-      removeEventListener('online', wake); removeEventListener('offline', offline);
+      removeEventListener('online', wake); removeEventListener('focus',wake); removeEventListener('offline', offline);
       void unsubscribe();
     };
   }, [session, refresh]);
 
   useEffect(() => {
-    if (fatal || !['DISCUSS','REVEAL_VOTE','REVEAL_LIAR','APPEAL_WINDOW','APPEAL_VOTE','PAUSED_DISCONNECT'].includes(snapshot?.round?.phase ?? '') || !(snapshot?.round?.deadline_at || snapshot?.round?.disconnect?.grace_until)) return;
+    if (fatal || snapshot?.room.game_type!=='liar' || !snapshot.round) return;
     let active = false;
     const timer = setInterval(async () => {
       if (active || document.visibilityState !== 'visible') return;
       active = true;
       try { await refresh(); } finally { active = false; }
-    }, 2000);
+    }, snapshot.round.deadline_at ? 2000 : 5000);
     return () => clearInterval(timer);
-  }, [fatal, snapshot?.round?.phase, snapshot?.round?.deadline_at, snapshot?.round?.disconnect?.grace_until, refresh]);
+  }, [fatal, snapshot?.room.game_type, snapshot?.round?.id, snapshot?.round?.phase, snapshot?.round?.deadline_at, refresh]);
 
   /**
    * Run a versioned command. Lobby actions are intent-based, so a VERSION_CONFLICT caused by someone
@@ -146,12 +154,27 @@ export function useRoom(session: Session) {
     try {
       try { await api.game(session,body); }
       catch (error) {
-        if (!(error instanceof ApiError && error.code === 'VERSION_CONFLICT' && action === 'submit_vote')) throw error;
-        const fresh = await refresh();
-        if (!canRetryVote(body,fresh)) throw error;
-        body = {...body,expected_version:fresh.room.version,request_id:crypto.randomUUID()};
-        pending.current = body;
-        await api.game(session,body);
+        if (!(error instanceof ApiError && error.code === 'VERSION_CONFLICT')) throw error;
+        // Independent submissions can collide when several players tap at once. Revalidate the exact round,
+        // phase and player's own submission state before any retry; never blindly replay a turn.
+        let accepted=false;
+        for(let attempt=0;attempt<15;attempt++){
+          const fresh=await refresh();
+          const payload=body.payload as {round_id?:string;hint_index?:number;guess_id?:string};
+          const r=fresh?.round;
+          if(!fresh||!r||r.id!==payload.round_id||r.phase!==body.expected_phase||!r.me||r.me.eliminated)throw error;
+          const safe=action==='submit_vote'?canRetryVote(body,fresh):
+            action==='ack_role'?!r.me.acknowledged:
+            action==='submit_word'?!r.me.submitted:
+            action==='finish_hint'?r.hint_index===payload.hint_index&&r.current_player_id===fresh.me.player_id:
+            action==='submit_appeal_vote'?r.m5?.guess_id===payload.guess_id&&!r.m5?.my_appeal_voted:false;
+          if(!safe)throw error;
+          body={...body,expected_version:fresh.room.version,request_id:crypto.randomUUID()};
+          pending.current=body;
+          try{await api.game(session,body);accepted=true;break;}
+          catch(retryError){if(!(retryError instanceof ApiError&&retryError.code==='VERSION_CONFLICT'))throw retryError;}
+        }
+        if(!accepted)throw error;
       }
       pending.current = null;
     }

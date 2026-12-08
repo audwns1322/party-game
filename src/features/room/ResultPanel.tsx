@@ -15,6 +15,7 @@ export function ResultPanel({snapshot,busy,remaining,run}:{snapshot:RoomSnapshot
     {round.phase==='REVEAL_LIAR' && <p role="status">{name(result.selected_player_id)} {t('님은','is a')} <strong>{result.selected_role==='liar'?t("라이어","Liar"):t("시민","Citizen")}</strong>. {t('잠시 후 다음 단계로 넘어가요.','Next step coming up.')}</p>}
     {round.phase==='GUESS' && <>
       <p role="status">{name(result.selected_player_id)} · {t('정답 도전 · 한 번만 제출할 수 있어요.','Guess the word · One attempt.')}</p>
+      <p>{t('라이어는 먼저 정답을 소리 내어 말해 주세요. 승패 판정을 위해 말한 답을 아래에 한 번만 입력해요.','Liar: say your answer aloud first, then enter exactly what you said once for scoring.')}</p>
       {result.selected_player_id===snapshot.me.player_id && !round.me?.eliminated ? <form onSubmit={e=>{e.preventDefault();void run('submit_guess',{round_id:round.id,answer});}}>
         <label>{t("시민들의 제시어","Citizens’ word")}<input value={answer} onChange={e=>setAnswer(e.target.value)} maxLength={60} autoComplete="off" required /></label>
         <button className="primary" disabled={busy || !answer.trim()}>{t("정답 한 번 제출하기","Submit your guess")}</button>
@@ -38,7 +39,13 @@ export function ResultPanel({snapshot,busy,remaining,run}:{snapshot:RoomSnapshot
     </>}
     {round.phase==='FINAL_RESULT' && <>
       <h3>{result.winner==='DRAW'?t("무승부","Draw"):result.winner==='citizen'?t("시민 팀 승리","Citizens win"):t("라이어 팀 승리","Liars win")}</h3>
-      <p>{t('정답 제시어:','Secret word: ')}<strong>{result.correct_word}</strong></p>
+      {result.word_revealed===false ? <section className="notice" aria-label={t('구두 추측 기회','Spoken guessing opportunity')}>
+        <h3>{t('라이어의 마지막 제시어 추측','Final spoken word guess')}</h3>
+        <p>{t('투표 결과와 관계없이 라이어 모두에게 말로 제시어를 맞혀 볼 기회를 주세요. 정답은 아직 공개하지 않았어요.','Regardless of the voting result, let all liars guess the secret word aloud. The answer is still hidden.')}</p>
+        {snapshot.me.is_host ?
+          <button className="primary" disabled={busy} onClick={()=>void run('reveal_word',{round_id:round.id})}>{t('구두 추측 마침 · 정답 공개','Finished guessing · Reveal answer')}</button>
+          : <p role="status">{t('방장이 정답을 공개할 때까지 기다려 주세요.','Waiting for the host to reveal the word.')}</p>}
+      </section> : <p>{t('정답 제시어:','Secret word: ')}<strong>{result.correct_word}</strong></p>}
       <p>{t('라이어:','Liars: ')}{result.liar_ids?.map(name).join(', ')}</p>
       <p>{result.winner==='DRAW'?t("승점은 반영하지 않아요.","No wins are awarded."):t("승리 팀 참가자에게 각 1승을 반영했어요.","Each winning player receives one win.")}</p>
       <h3>{t("이 방의 전적","Room scoreboard")}</h3><ul>{snapshot.players.map(p=><li key={p.id}>{p.nickname} · {p.wins} {t('승','wins')}</li>)}</ul>

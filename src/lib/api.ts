@@ -36,6 +36,7 @@ export type RoundSnapshot = {
     guess_id: string | null; answer: string | null; provisional_correct: boolean | null; resolved_correct: boolean | null;
     citizen_count: number; appeal_submitted_count: number; my_appeal_voted: boolean;
     winner: 'citizen' | 'liar' | 'DRAW' | null; reason: string | null; correct_word: string | null; liar_ids: string[] | null;
+    word_revealed?: boolean;
   };
 };
 export type RoomSnapshot = {

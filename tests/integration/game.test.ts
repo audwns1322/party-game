@@ -131,7 +131,7 @@ describe('M2 custom words and transitions',()=>{
     const restored=new PGlite();
     try {
       await restored.exec('create role anon; create role authenticated; create role service_role;');
-      for(const file of (await readdir('supabase/migrations')).filter(x=>x.endsWith('.sql')&&x!=='20261208042216_liar_continue_and_english.sql').sort())await restored.exec(await readFile(`supabase/migrations/${file}`,'utf8'));
+      for(const file of (await readdir('supabase/migrations')).filter(x=>x.endsWith('.sql')&&!['20261208042216_liar_continue_and_english.sql','20261208111000_liar_verbal_guess_reveal.sql'].includes(x)).sort())await restored.exec(await readFile(`supabase/migrations/${file}`,'utf8'));
       await restored.exec(await readFile('supabase/rollback/m6.sql','utf8'));
       await restored.exec(await readFile('supabase/rollback/m5.sql','utf8'));
       await restored.exec(await readFile('supabase/rollback/capacity_liars.sql','utf8'));
@@ -408,7 +408,10 @@ describe('M5 outcomes and normalization',()=>{
   const{p,rid,liars}=await m5Setup(3);await db.query('update app_private.round_secrets set word=$1 where round_id=$2',[word,rid]);await accuse(p,liars[0]);
   expect((await snapshot(liars[0])).round!.m5!.selected_role).toBeNull();expect((await reveal(p[0])).round!.phase).toBe('GUESS');
   expect((await guess(liars[0],answer)).status).toBe(200);const pending=await snapshot(liars[0]);expect(pending.round!.m5!.provisional_correct).toBe(true);expect(pending.round!.m5!.correct_word).toBeNull();expect(pending.round!.m5!.liar_ids).toBeNull();expect(pending.round!.me!.word).toBeNull();
-  const final=await expire(p[0]);expect(final.round!.m5!.winner).toBe('liar');expect(final.round!.m5!.correct_word).toBe(word);
+  const final=await expire(p[0]);expect(final.round!.m5!.winner).toBe('liar');expect(final.round!.m5!.correct_word).toBeNull();
+  expect(final.round!.m5!.word_revealed).toBe(false);
+  expect((await game(p[0],'reveal_word',{round_id:rid})).status).toBe(200);
+  expect((await snapshot(liars[0])).round!.m5!.correct_word).toBe(word);
   const before=final.players.map(p=>p.wins);await snapshot(p[0]);await snapshot(p[1]);expect((await snapshot(p[0])).players.map(p=>p.wins)).toEqual(before);
  });
  it('awards the liar team when a citizen is accused, once only',async()=>{
@@ -448,6 +451,48 @@ describe('M5 outcomes and normalization',()=>{
   const{p,rid,liars}=await m5Setup(3);await accuse(p,liars[0]);await reveal(p[0]);await guess(liars[0],'돈가스');await game(p[0],'cancel_round');
   expect((await snapshot(p[0])).round).toBeNull();const rows=await db.query<{n:number}>('select count(*)::int n from app_private.round_results where round_id=$1',[rid]);expect(rows.rows[0].n).toBe(0);expect((await snapshot(p[0])).players.every(x=>x.wins===0)).toBe(true);
   for(const role of ['anon','authenticated','service_role']){await db.exec('set role '+role);try{for(const table of ['guesses','appeals','appeal_votes','round_results','word_aliases'])await expect(db.query('select * from app_private.'+table)).rejects.toThrow(/permission denied/);}finally{await db.exec('reset role');}}
+ });
+});
+
+describe('spoken answer reveal after every voting result',()=>{
+ it('keeps the citizen word hidden after a wrong accusation until host reveal, with auth and replay',async()=>{
+  const {p,rid,citizens}=await m5Setup(3);
+  await accuse(p,citizens[0]);
+  const final=await reveal(p[0]);
+  expect(final.round!.phase).toBe('FINAL_RESULT');
+  expect(final.round!.m5!.winner).toBe('liar');
+  expect(final.round!.m5!.correct_word).toBeNull();
+  expect(final.round!.m5!.word_revealed).toBe(false);
+  for(const player of p){
+   const dto=await snapshot(player);
+   expect(dto.round!.m5!.correct_word).toBeNull();
+  }
+  expect((await game(p[1],'reveal_word',{round_id:rid})).status).toBe(403);
+  expect((await game(p[0],'reveal_word',{round_id:rid,extra:true})).status).toBe(400);
+  const before=await snapshot(p[0]);
+  const id=randomUUID();
+  const overrides={request_id:id,expected_version:before.room.version,expected_phase:'FINAL_RESULT'};
+  const first=await game(p[0],'reveal_word',{round_id:rid},overrides);
+  expect(first.status).toBe(200);
+  const firstVersion=(await first.json() as {version:number}).version;
+  const repeated=await game(p[0],'reveal_word',{round_id:rid},overrides);
+  expect(repeated.status).toBe(200);
+  expect((await repeated.json() as {version:number}).version).toBe(firstVersion);
+  expect((await game(p[0],'reveal_word',{round_id:rid})).status).toBe(409);
+  const visible=await snapshot(p[2]);
+  expect(visible.round!.m5!.word_revealed).toBe(true);
+  expect(visible.round!.m5!.correct_word).toBe('돈가스');
+  expect(visible.players.map(x=>x.wins)).toEqual(final.players.map(x=>x.wins));
+ });
+ it('also hides the word when citizens eliminate all liars after a wrong guess',async()=>{
+  const {p,rid,liars}=await m5Setup(3);
+  await accuse(p,liars[0]);await reveal(p[0]);await guess(liars[0],'오답');
+  const final=await expire(p[0]);
+  expect(final.round!.phase).toBe('FINAL_RESULT');
+  expect(final.round!.m5!.winner).toBe('citizen');
+  expect(final.round!.m5!.correct_word).toBeNull();
+  expect((await game(p[0],'reveal_word',{round_id:rid})).status).toBe(200);
+  expect((await snapshot(liars[0])).round!.m5!.correct_word).toBe('돈가스');
  });
 });
 

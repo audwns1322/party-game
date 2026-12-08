@@ -127,7 +127,7 @@ export function RoundPanel({ snapshot, busy, run }: { snapshot: RoomSnapshot; bu
       </>}
     </>}
     {(round.me || round.phase==='FINAL_RESULT') && ['REVEAL_LIAR','GUESS','APPEAL_WINDOW','APPEAL_VOTE','FINAL_RESULT'].includes(round.phase) && <ResultPanel snapshot={snapshot} busy={busy} remaining={remaining} run={run} />}
-    {snapshot.me.is_host && round.phase === 'FINAL_RESULT' && <button className="primary" disabled={busy} onClick={() => void run('return_lobby',{round_id:round.id})}>{t("대기실로 · 다시 하기","Return to lobby · Play again")}</button>}
+    {snapshot.me.is_host && round.phase === 'FINAL_RESULT' && round.m5?.word_revealed!==false && <button className="primary" disabled={busy} onClick={() => void run('return_lobby',{round_id:round.id})}>{t("대기실로 · 다시 하기","Return to lobby · Play again")}</button>}
     {snapshot.me.is_host && round.phase !== 'FINAL_RESULT' && <button className="danger" disabled={busy || (round.phase === 'PAUSED_DISCONNECT' && remaining !== 0)} onClick={() => {
       if (confirmCancel) void run('cancel_round'); else setConfirmCancel(true);
     }}>{confirmCancel ? t("한 번 더 누르면 점수 없이 취소해요","Tap again to cancel without points") : t("현재 판 취소","Cancel round")}</button>}

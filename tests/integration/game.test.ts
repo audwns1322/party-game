@@ -131,7 +131,7 @@ describe('M2 custom words and transitions',()=>{
     const restored=new PGlite();
     try {
       await restored.exec('create role anon; create role authenticated; create role service_role;');
-      for(const file of (await readdir('supabase/migrations')).filter(x=>x.endsWith('.sql')&&x!=='20261112074500_liar_continue_and_english.sql').sort())await restored.exec(await readFile(`supabase/migrations/${file}`,'utf8'));
+      for(const file of (await readdir('supabase/migrations')).filter(x=>x.endsWith('.sql')&&x!=='20261208042216_liar_continue_and_english.sql').sort())await restored.exec(await readFile(`supabase/migrations/${file}`,'utf8'));
       await restored.exec(await readFile('supabase/rollback/m6.sql','utf8'));
       await restored.exec(await readFile('supabase/rollback/m5.sql','utf8'));
       await restored.exec(await readFile('supabase/rollback/capacity_liars.sql','utf8'));

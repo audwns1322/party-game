@@ -17,7 +17,7 @@ export function gameCommandHandler(rpc: Rpc, broadcast: Broadcast) {
         || typeof input.room_id !== 'string' || typeof input.request_id !== 'string' || !UUID.test(input.room_id) || !UUID.test(input.request_id)
         || !Number.isInteger(input.expected_version) || input.expected_version < 1 || input.expected_version > 2147483647
         || !['LOBBY','COLLECT_WORDS','REVEAL_ROLE','HINT','DISCUSS','PAUSED_HOST','PAUSED_DISCONNECT','VOTE_1','VOTE_RUNOFF','REVEAL_VOTE','REVEAL_LIAR','GUESS','APPEAL_WINDOW','APPEAL_VOTE','FINAL_RESULT'].includes(input.expected_phase)
-        || !['start_round','submit_word','ack_role','cancel_round','finish_hint','pause','resume','start_vote','submit_vote','return_lobby','submit_guess','open_appeal','submit_appeal_vote','wait_reconnect'].includes(input.action)) throw new ApiError('INVALID_REQUEST');
+        || !['start_round','submit_word','ack_role','cancel_round','finish_hint','pause','resume','start_vote','submit_vote','return_lobby','submit_guess','open_appeal','submit_appeal_vote','reveal_word','wait_reconnect'].includes(input.action)) throw new ApiError('INVALID_REQUEST');
       const payload = input.payload ?? {};
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new ApiError('INVALID_REQUEST');
       if (input.action === 'submit_vote') {

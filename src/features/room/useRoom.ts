@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type GamePhase, type RoomSnapshot, type Session } from '../../lib/api';
 import { subscribeToRoomVersion } from '../../lib/realtime';
 import { createPublicClient } from '../../lib/supabase';
+import { createCoalescedRead } from '../../lib/coalescedRead';
 
 const HEARTBEAT_MS = 10_000;
 const RETRY_SAFE = new Set(['update_settings', 'lock', 'kick', 'leave', 'close_room', 'mafia_ack', 'mafia_night_action']);
@@ -39,21 +40,25 @@ export function useRoom(session: Session) {
   const [online, setOnline] = useState(true);
   const version = useRef(0);
   const latestSnapshotTime=useRef(0);
+  const lastHealthy = useRef(Date.now());
+  const reads = useMemo(() => createCoalescedRead(() => api.snapshot(session)), [session]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (requireFresh=false) => {
     try {
-      const next = await api.snapshot(session);
+      const next = await reads(requireFresh);
       const timestamp=Date.parse(next.server_now??'')||0;
       if (next.room.version < version.current || (next.room.version===version.current && timestamp>0 && timestamp<latestSnapshotTime.current)) return;
       version.current = next.room.version;
       latestSnapshotTime.current=Math.max(latestSnapshotTime.current,timestamp);
       setSnapshot(next);
+      lastHealthy.current=Date.now();
       setOnline(true);
       return next;
     } catch (error) {
-      if (isFatal(error)) setFatal(error as ApiError); else setOnline(false);
+      if (isFatal(error)) setFatal(error as ApiError);
+      else if (Date.now()-lastHealthy.current>25_000) setOnline(false);
     }
-  }, [session]);
+  }, [reads]);
 
   useEffect(() => {
     let stopped = false;
@@ -67,20 +72,22 @@ export function useRoom(session: Session) {
       try {
         const { version: latest } = await api.command(session, 'heartbeat');
         if (stopped) return;
+        lastHealthy.current=Date.now();
         setOnline(true);
         const recovered=failed;failed=false;
         // Presence ("접속 중/자리 비움") changes without a version bump, so re-read it every ~30s too.
         ticks += 1;
-        if (recovered || latest !== version.current || ticks % 3 === 0) await refresh();
+        if (recovered || latest !== version.current || ticks % 3 === 0) await refresh(latest !== version.current);
       } catch (error) {
         if (stopped) return;
         // Closed room / kicked / rotated: stop polling instead of retrying forever.
-        if (isFatal(error)) { stop(); setFatal(error as ApiError); } else { failed=true;setOnline(false); }
+        if (isFatal(error)) { stop(); setFatal(error as ApiError); }
+        else { failed=true; if (Date.now()-lastHealthy.current>25_000) setOnline(false); }
       } finally { beating=false; }
     };
     const timer = setInterval(beat, HEARTBEAT_MS);
     void refresh().then(beat);
-    const wake = () => { if (document.visibilityState === 'visible') { void beat();void refresh(); } };
+    const wake = () => { if (document.visibilityState === 'visible') { void beat();void refresh(true); } };
     const offline = () => setOnline(false);
     document.addEventListener('visibilitychange', wake);
     addEventListener('online', wake);
@@ -133,10 +140,10 @@ export function useRoom(session: Session) {
         throw error;
       }
       if (!RETRY_SAFE.has(action)) throw error;
-      await refresh();
+      await refresh(true);
       await api.command(session, action, version.current, payload);
     } finally {
-      await refresh();
+      await refresh(true);
     }
   }, [session, refresh, snapshot]);
 
@@ -159,7 +166,7 @@ export function useRoom(session: Session) {
         // phase and player's own submission state before any retry; never blindly replay a turn.
         let accepted=false;
         for(let attempt=0;attempt<15;attempt++){
-          const fresh=await refresh();
+          const fresh=await refresh(true);
           const payload=body.payload as {round_id?:string;hint_index?:number;guess_id?:string};
           const r=fresh?.round;
           if(!fresh||!r||r.id!==payload.round_id||r.phase!==body.expected_phase||!r.me||r.me.eliminated)throw error;
@@ -181,7 +188,7 @@ export function useRoom(session: Session) {
     catch (error) {
       if (error instanceof ApiError && error.status > 0 && error.status < 500) pending.current = null;
       throw error;
-    } finally { await refresh(); }
+    } finally { await refresh(true); }
   }, [session,snapshot,refresh]);
   return { snapshot, fatal, online, run, runGame, refresh };
 }

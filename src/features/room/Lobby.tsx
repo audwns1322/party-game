@@ -1,12 +1,13 @@
 import QRCode from 'qrcode';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { MAFIA_ROLES, messageFor, THEMES, type MafiaRoles, type Player, type Settings } from '../../lib/api';
 import { navigate } from '../../lib/router';
 import { clearSession, type StoredSession } from '../../lib/session';
 import { mafiaNarration } from './mafiaNarration';
 import { useRoom } from './useRoom';
 import { RoundPanel } from './RoundPanel';
-import { QuoridorOnline } from '../quoridor/QuoridorOnline';
+// Retain access to existing Quoridor rooms without loading the 3D engine for other games.
+const QuoridorOnline = lazy(() => import('../quoridor/QuoridorOnline').then(m => ({ default: m.QuoridorOnline })));
 import { BombPassOnline } from '../bomb-pass/BombPassOnline';
 
 const MAX_PLAYERS = 15;
@@ -267,7 +268,7 @@ export function Lobby({ session }: { session: StoredSession }) {
   }
 
   const { room, me, players } = snapshot;
-  if (room.game_type === 'quoridor') return <QuoridorOnline session={session} room={room} me={me} players={players} online={online} />;
+  if (room.game_type === 'quoridor') return <Suspense fallback={<main>기존 쿼리도 방을 불러오는 중…</main>}><QuoridorOnline session={session} room={room} me={me} players={players} online={online} /></Suspense>;
   if (room.game_type === 'bomb-pass') return <BombPassOnline session={session} room={room} me={me} players={players} online={online} run={run} />;
   const round = snapshot.round;
   const play = async (action: string,payload?: object) => {
